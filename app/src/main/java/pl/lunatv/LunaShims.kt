@@ -60,9 +60,11 @@ object LunaShims {
               var target='$content';
               function fix(){
                 try{
-                  var h=document.head||document.documentElement;
+                  var h=document.head;
                   if(!h) return;
-                  var m=document.querySelector('meta[name="viewport"]');
+                  var all=document.querySelectorAll('meta[name="viewport"]');
+                  for(var i=1;i<all.length;i++){ all[i].parentNode && all[i].parentNode.removeChild(all[i]); }
+                  var m=all[0];
                   if(!m){ m=document.createElement('meta'); m.name='viewport'; h.appendChild(m); }
                   if(m.content!==target) m.content=target;
                 }catch(e){}
@@ -71,6 +73,7 @@ object LunaShims {
               if(document.readyState==='loading'){
                 document.addEventListener('DOMContentLoaded', fix, {once:true});
               }
+              window.addEventListener('load', fix, {once:true});
               try{
                 new MutationObserver(fix).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['content']});
               }catch(e){}

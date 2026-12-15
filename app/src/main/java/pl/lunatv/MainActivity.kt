@@ -177,6 +177,13 @@ class MainActivity : Activity() {
         }
         UserAgents.apply(wv, prefs.uaMode)
         LunaShims.install(wv, prefs.uiScaleMode)
+        wv.setInitialScale(
+            when (prefs.uiScaleMode) {
+                Prefs.SCALE_1080P -> 100
+                Prefs.SCALE_720P -> 150
+                else -> 0
+            }
+        )
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         // Proces renderera ma wysoki priorytet - system nie powinien go ubijac przy braku pamieci.

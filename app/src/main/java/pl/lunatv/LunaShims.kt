@@ -54,7 +54,7 @@ object LunaShims {
         val physW = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1280)
         val scale = physW.toFloat() / targetWidth.toFloat() / dm.density
         val scaleStr = "%.4f".format(java.util.Locale.US, scale)
-        val content = "width=$targetWidth, initial-scale=$scaleStr, maximum-scale=$scaleStr, user-scalable=0, viewport-fit=cover"
+        val content = "width=$targetWidth, initial-scale=$scaleStr, minimum-scale=$scaleStr, maximum-scale=$scaleStr, user-scalable=0, viewport-fit=cover"
         return """
             (function(){
               var target='$content';

@@ -38,10 +38,35 @@ object LunaShims {
         }
     }
 
-    /** Zapasowe zastosowanie viewportu po zaladowaniu strony (gdyby meta powstalo dynamicznie). */
+    /** Zapasowe zastosowanie viewportu po zaladowaniu strony – wymusza przeliczenie przez Chromium. */
     fun applyViewportNow(wv: WebView, uiScaleMode: Int) {
-        val vpJs = viewportShimJs(wv, uiScaleMode) ?: return
-        wv.evaluateJavascript(vpJs, null)
+        val targetWidth = when (uiScaleMode) {
+            Prefs.SCALE_1080P -> 1920
+            Prefs.SCALE_720P -> 1280
+            else -> return
+        }
+        val content = viewportContent(wv, targetWidth)
+        val js = """
+            (function(){
+              if(window.innerWidth >= ${targetWidth - 10}) return;
+              var h=document.head; if(!h) return;
+              var all=document.querySelectorAll('meta[name="viewport"]');
+              for(var i=1;i<all.length;i++){ all[i].parentNode && all[i].parentNode.removeChild(all[i]); }
+              var m=all[0];
+              if(!m){ m=document.createElement('meta'); m.name='viewport'; h.appendChild(m); }
+              m.content='';
+              m.content='$content';
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
+    private fun viewportContent(wv: WebView, targetWidth: Int): String {
+        val dm = wv.resources.displayMetrics
+        val physW = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1280)
+        val scale = physW.toFloat() / targetWidth.toFloat() / dm.density
+        val scaleStr = "%.4f".format(java.util.Locale.US, scale)
+        return "width=$targetWidth, initial-scale=$scaleStr, maximum-scale=$scaleStr, user-scalable=0, viewport-fit=cover"
     }
 
     private fun viewportShimJs(wv: WebView, uiScaleMode: Int): String? {
@@ -50,11 +75,7 @@ object LunaShims {
             Prefs.SCALE_720P -> 1280
             else -> return null
         }
-        val dm = wv.resources.displayMetrics
-        val physW = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1280)
-        val scale = physW.toFloat() / targetWidth.toFloat() / dm.density
-        val scaleStr = "%.4f".format(java.util.Locale.US, scale)
-        val content = "width=$targetWidth, initial-scale=$scaleStr, minimum-scale=$scaleStr, maximum-scale=$scaleStr, user-scalable=0, viewport-fit=cover"
+        val content = viewportContent(wv, targetWidth)
         return """
             (function(){
               var target='$content';

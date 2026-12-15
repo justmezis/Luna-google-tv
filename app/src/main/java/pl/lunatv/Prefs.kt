@@ -13,6 +13,11 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("uaMode", UserAgents.DESKTOP)
         set(v) = sp.edit().putInt("uaMode", v).apply()
 
+    /** 0 = 1080p (1920px), 1 = 720p (1280px), 2 = domyslna systemu. */
+    var uiScaleMode: Int
+        get() = sp.getInt("uiScaleMode", SCALE_1080P)
+        set(v) = sp.edit().putInt("uiScaleMode", v).apply()
+
     var cursorMode: Boolean
         get() = sp.getBoolean("cursorMode", false)
         set(v) = sp.edit().putBoolean("cursorMode", v).apply()
@@ -28,6 +33,15 @@ class Prefs(ctx: Context) {
 
     companion object {
         const val DEFAULT_URL = "https://luna.amazon.pl/"
+        const val SCALE_1080P = 0
+        const val SCALE_720P = 1
+        const val SCALE_DEFAULT = 2
+
+        val SCALE_LABELS = arrayOf(
+            "1080p – pełny ekran TV (zalecane)",
+            "720p – większy interfejs",
+            "Domyślna systemu",
+        )
 
         val REGIONS = listOf(
             "Polska – luna.amazon.pl" to "https://luna.amazon.pl/",

@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,7 +16,9 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -60,6 +63,7 @@ class MainActivity : Activity() {
     private var backLongHandled = false
     private var statusSticky = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var dialog: AlertDialog? = null
 
     private val retryRunnable = Runnable { retryLoad() }
@@ -70,6 +74,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Prosi TV o tryb gry / minimalny post-processing (ALLM) – mniejsze opoznienia i mniej klatkowania.
+            window.setPreferMinimalPostProcessing(true)
+        }
         prefs = Prefs(this)
         updater = Updater(this, prefs) { isBusy() }
 
@@ -100,6 +108,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        acquireWifiLock()
         webView?.onResume()
         popup?.onResume()
         webView?.resumeTimers()
@@ -115,6 +124,7 @@ class MainActivity : Activity() {
     // Wstrzymujemy WebView dopiero w onStop (aplikacja niewidoczna), a nie w onPause -
     // panel systemowy Google TV nad gra nie powinien zatrzymywac streamu.
     override fun onStop() {
+        releaseWifiLock()
         webView?.onPause()
         popup?.onPause()
         webView?.pauseTimers()
@@ -166,6 +176,7 @@ class MainActivity : Activity() {
             allowFileAccess = false
         }
         UserAgents.apply(wv, prefs.uaMode)
+        LunaShims.install(wv, prefs.uiScaleMode)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         // Proces renderera ma wysoki priorytet - system nie powinien go ubijac przy braku pamieci.
@@ -272,6 +283,9 @@ class MainActivity : Activity() {
             CookieManager.getInstance().flush()
             if (view === webView) {
                 currentUrl = url
+                if (url.contains("://luna.amazon.")) {
+                    LunaShims.applyViewportNow(view, prefs.uiScaleMode)
+                }
                 if (!mainFrameError) {
                     retryAttempt = 0
                     failedUrl = null
@@ -365,11 +379,30 @@ class MainActivity : Activity() {
         wv.loadUrl(failedUrl ?: prefs.startUrl)
     }
 
-    // ---------------------------------------------------------------- klawisze
+    // ---------------------------------------------------------------- klawisze i pad
+
+    private fun isGamepadEvent(source: Int): Boolean =
+        (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        // W pelnym ekranie (customView) galki/triggery pada musza nadal trafiac do WebView (Gamepad API).
+        if (customView != null && isGamepadEvent(ev.source)) {
+            if (webView?.dispatchGenericMotionEvent(ev) == true) return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val target = activeWebView()
         if (target != null && cursor.handleKey(event, target)) return true
+
+        // W pelnym ekranie gry przyciski pada musza trafiac do WebView, a nie ginac w customView.
+        if (customView != null && isGamepadEvent(event.source) &&
+            event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_MENU
+        ) {
+            if (webView?.dispatchKeyEvent(event) == true) return true
+        }
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_MENU -> {
@@ -416,10 +449,12 @@ class MainActivity : Activity() {
         if (customView != null) items += "Wyjdź z pełnego ekranu" to { exitCustomView() }
         items += "Kursor pilota: ${if (prefs.cursorMode) "WŁ" else "WYŁ"}" to { toggleCursor() }
         items += "Region: ${prefs.startUrl.removePrefix("https://").trimEnd('/')}" to { chooseRegion() }
+        items += "Skala interfejsu: ${Prefs.SCALE_LABELS.getOrElse(prefs.uiScaleMode) { Prefs.SCALE_LABELS[0] }}" to { chooseUiScale() }
         items += "Tryb przeglądarki: ${UserAgents.label(prefs.uaMode)}" to { chooseUaMode() }
         items += "Krótkie Wstecz: ${if (prefs.backNavigates) "cofa stronę" else "otwiera to menu"}" to {
             prefs.backNavigates = !prefs.backNavigates
         }
+        items += "Test jakości połączenia" to { runNetDiagnostics() }
         items += "Sprawdź aktualizacje (masz ${BuildConfig.VERSION_NAME})" to { updater.checkIfDue(interactive = true) }
         items += "Diagnostyka" to { showDiagnostics() }
         items += "Wyloguj i wyczyść dane" to { confirmClearData() }
@@ -458,6 +493,63 @@ class MainActivity : Activity() {
             }
             .setOnDismissListener { onDialogClosed() }
             .show()
+    }
+
+    private fun chooseUiScale() {
+        dialog = AlertDialog.Builder(this, DIALOG_THEME)
+            .setTitle("Skala interfejsu Luny")
+            .setSingleChoiceItems(Prefs.SCALE_LABELS, prefs.uiScaleMode) { d, which ->
+                d.dismiss()
+                if (which != prefs.uiScaleMode) {
+                    prefs.uiScaleMode = which
+                    recreateWebView(currentUrl ?: prefs.startUrl)
+                }
+            }
+            .setOnDismissListener { onDialogClosed() }
+            .show()
+    }
+
+    private fun runNetDiagnostics() {
+        showStatus("Testuję połączenie sieciowe (ok. 5 s)…")
+        val lockHeld = wifiLock?.isHeld == true
+        Thread {
+            val report = NetDiagnostics.run(this, lockHeld)
+            handler.post {
+                hideStatus()
+                if (isFinishing || isDestroyed) return@post
+                dialog = AlertDialog.Builder(this, DIALOG_THEME)
+                    .setTitle("Jakość połączenia")
+                    .setMessage(report)
+                    .setPositiveButton("Zamknij", null)
+                    .setNeutralButton("Powtórz test") { _, _ -> runNetDiagnostics() }
+                    .setOnDismissListener { onDialogClosed() }
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "LunaTV:LowLatency").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { CrashLog.write("Nie udało się włączyć WifiLock: $it") }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     private fun chooseUaMode() {

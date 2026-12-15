@@ -141,21 +141,13 @@ object LunaShims {
                 }
               }
               var filtered = hasStandard ? all.filter(function(g){ return g.mapping === 'standard'; }) : all;
-              var out = [null, null, null, null];
-              for(var j = 0; j < filtered.length && j < 4; j++){
-                (function(pad, slot){
-                  if(pad.index === slot){
-                    out[slot] = pad;
-                  } else {
-                    out[slot] = new Proxy(pad, {
-                      get: function(t, p){
-                        if(p === 'index') return slot;
-                        var v = t[p];
-                        return typeof v === 'function' ? v.bind(t) : v;
-                      }
-                    });
-                  }
-                })(filtered[j], j);
+              var allowed = {};
+              for(var j = 0; j < filtered.length; j++) allowed[filtered[j].index] = filtered[j];
+              // Zostawiamy prawdziwe pady pod ich oryginalnym indeksem (zgodnym z gamepadconnected),
+              // a piloty TV zamieniamy na null – bez Proxy i bez zmiany indeksu.
+              var out = [];
+              for(var k = 0; k < raw.length; k++){
+                out.push(allowed[k] || null);
               }
               return out;
             };
@@ -165,105 +157,81 @@ object LunaShims {
 
     /**
      * Loguje oferowane przez Lune kodeki WebRTC i (gdy wybrano konkretny kodek)
-     * ustawia go na pierwszym miejscu w odpowiedzi SDP (lub przez setCodecPreferences).
+     * ustawia preferencje przez RTCRtpTransceiver.setCodecPreferences (z zachowaniem fallbacku,
+     * zeby gra nigdy nie przestala sie uruchamiac).
      */
     private fun webrtcCodecShimJs(codecMode: Int): String {
         val pref = Prefs.CODEC_NAMES.getOrElse(codecMode) { "" }
         return """
             (function(){
-              if(window.__lunaCodecFix) return;
+              if(window.__lunaCodecFix !== undefined) return;
               window.__lunaCodecFix = '$pref';
               if(typeof RTCPeerConnection === 'undefined') return;
 
-              function parseVideoCodecs(sdp){
+              function logOffered(sdp){
+                if(!sdp) return;
                 var lines = sdp.split(/\r?\n/);
                 var inVideo = false;
-                var map = {};
-                var rtxApt = {};
-                var mLineIdx = -1;
+                var offered = [];
                 for(var i=0;i<lines.length;i++){
                   var l = lines[i];
-                  if(l.indexOf('m=') === 0){
-                    inVideo = l.indexOf('m=video ') === 0;
-                    if(inVideo) mLineIdx = i;
-                  } else if(inVideo){
-                    var m = /^a=rtpmap:(\d+)\s+([^\/\s]+)/i.exec(l);
-                    if(m) map[m[1]] = m[2].toUpperCase();
-                    var f = /^a=fmtp:(\d+)\s+.*apt=(\d+)/i.exec(l);
-                    if(f) rtxApt[f[1]] = f[2];
+                  if(l.indexOf('m=') === 0){ inVideo = l.indexOf('m=video ') === 0; continue; }
+                  if(!inVideo) continue;
+                  var m = /^a=rtpmap:\d+\s+([^\/\s]+)/i.exec(l);
+                  if(m){
+                    var nm = m[1].toUpperCase();
+                    if(nm !== 'RTX' && nm !== 'RED' && nm !== 'ULPFEC' && nm !== 'FLEXFEC-03' && offered.indexOf(nm) < 0){
+                      offered.push(nm);
+                    }
                   }
                 }
-                return {lines:lines, mLineIdx:mLineIdx, map:map, rtxApt:rtxApt};
+                if(offered.length){
+                  window.__lunaOfferedCodecs = offered.join(', ');
+                  console.warn('[LunaCodec] Oferowane przez serwer: ' + offered.join(', ') + ' | preferowany: ' + ('$pref' || 'AUTO'));
+                }
               }
 
-              function preferCodec(sdp, target, dropOthers){
-                if(!sdp) return sdp;
-                var info = parseVideoCodecs(sdp);
-                if(info.mLineIdx < 0) return sdp;
-                var parts = info.lines[info.mLineIdx].split(' ');
-                var header = parts.slice(0, 3);
-                var pts = parts.slice(3);
-                var offered = [];
-                for(var i=0;i<pts.length;i++){
-                  var name = info.map[pts[i]];
-                  if(name && name !== 'RTX' && name !== 'RED' && name !== 'ULPFEC' && offered.indexOf(name) < 0){
-                    offered.push(name);
+              function applyPrefs(pc){
+                var target = '$pref';
+                if(!target || !pc.getTransceivers) return;
+                try{
+                  var caps = RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video');
+                  if(!caps || !caps.codecs) return;
+                  var preferred = [];
+                  var rest = [];
+                  for(var i=0;i<caps.codecs.length;i++){
+                    var c = caps.codecs[i];
+                    var nm = (c.mimeType || '').replace(/^video\//i, '').toUpperCase();
+                    if(nm === target || (target === 'H265' && nm === 'HEVC')) preferred.push(c);
+                    else rest.push(c);
                   }
-                }
-                console.warn('[LunaCodec] Oferowane przez serwer: ' + offered.join(', ') + ' | wybrany: ' + (target || 'AUTO'));
-                if(!target) return sdp;
-
-                var matchPts = [];
-                var helperPts = [];
-                var otherPts = [];
-                for(var j=0;j<pts.length;j++){
-                  var pt = pts[j];
-                  var nm = info.map[pt] || '';
-                  var isTarget = (nm === target) || (target === 'H265' && nm === 'HEVC');
-                  if(isTarget){
-                    matchPts.push(pt);
-                  } else if(nm === 'RTX'){
-                    var apt = info.rtxApt[pt];
-                    var aptNm = info.map[apt] || '';
-                    if(aptNm === target || (target === 'H265' && aptNm === 'HEVC')) matchPts.push(pt);
-                    else otherPts.push(pt);
-                  } else if(nm === 'RED' || nm === 'ULPFEC'){
-                    helperPts.push(pt);
-                  } else {
-                    otherPts.push(pt);
+                  if(!preferred.length) return;
+                  var ordered = preferred.concat(rest);
+                  var trs = pc.getTransceivers();
+                  for(var j=0;j<trs.length;j++){
+                    var t = trs[j];
+                    var kind = (t.receiver && t.receiver.track && t.receiver.track.kind) ||
+                               (t.sender && t.sender.track && t.sender.track.kind) || '';
+                    if((kind === 'video' || !kind) && typeof t.setCodecPreferences === 'function'){
+                      try{ t.setCodecPreferences(ordered); }catch(e){}
+                    }
                   }
-                }
-                if(matchPts.length === 0){
-                  console.warn('[LunaCodec] Serwer nie oferuje ' + target + ' – zostawiam domyślny.');
-                  return sdp;
-                }
-                // W ofercie przesuwamy wybrany kodek na poczatek; w odpowiedzi usuwamy pozostale, zeby wymusic wybor
-                var nextPts = dropOthers ? matchPts.concat(helperPts) : matchPts.concat(otherPts, helperPts);
-                info.lines[info.mLineIdx] = header.concat(nextPts).join(' ');
-                console.warn('[LunaCodec] Preferowany kodek: ' + target + ' (pt: ' + matchPts.join(',') + ', drop=' + !!dropOthers + ')');
-                return info.lines.join('\r\n');
+                  console.warn('[LunaCodec] Ustawiono setCodecPreferences: ' + target + ' na pierwszym miejscu');
+                }catch(e){ console.warn('[LunaCodec] błąd setCodecPreferences: ' + e); }
               }
 
               var origSetRemote = RTCPeerConnection.prototype.setRemoteDescription;
               RTCPeerConnection.prototype.setRemoteDescription = function(desc){
-                try{
-                  if(desc && desc.sdp){
-                    var newSdp = preferCodec(desc.sdp, '$pref', false);
-                    desc = {type: desc.type, sdp: newSdp};
-                  }
-                }catch(e){ console.warn('[LunaCodec] błąd setRemote: ' + e); }
-                return origSetRemote.call(this, desc);
+                try{ if(desc && desc.sdp) logOffered(desc.sdp); }catch(e){}
+                var p = origSetRemote.call(this, desc);
+                applyPrefs(this);
+                return p;
               };
 
-              var origSetLocal = RTCPeerConnection.prototype.setLocalDescription;
-              RTCPeerConnection.prototype.setLocalDescription = function(desc){
-                try{
-                  if(desc && desc.sdp && '$pref'){
-                    var newSdp = preferCodec(desc.sdp, '$pref', true);
-                    desc = {type: desc.type, sdp: newSdp};
-                  }
-                }catch(e){ console.warn('[LunaCodec] błąd setLocal: ' + e); }
-                return origSetLocal.call(this, desc);
+              var origCreateAnswer = RTCPeerConnection.prototype.createAnswer;
+              RTCPeerConnection.prototype.createAnswer = function(){
+                applyPrefs(this);
+                return origCreateAnswer.apply(this, arguments);
               };
             })();
         """.trimIndent()

@@ -176,7 +176,7 @@ class MainActivity : Activity() {
             allowFileAccess = false
         }
         UserAgents.apply(wv, prefs.uaMode)
-        LunaShims.install(wv, prefs.uiScaleMode)
+        LunaShims.install(wv, prefs.uiScaleMode, prefs.codecMode)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         // Proces renderera ma wysoki priorytet - system nie powinien go ubijac przy braku pamieci.
@@ -352,7 +352,11 @@ class MainActivity : Activity() {
         // Zapobiega szaremu symbolowi "play" przed startem strumienia wideo.
         override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
 
-        override fun onConsoleMessage(msg: ConsoleMessage): Boolean = false
+        override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+            val text = msg.message()
+            if (text != null && text.startsWith("[Luna")) CrashLog.write(text)
+            return false
+        }
     }
 
     // ---------------------------------------------------------------- siec
@@ -450,6 +454,7 @@ class MainActivity : Activity() {
         items += "Kursor pilota: ${if (prefs.cursorMode) "WŁ" else "WYŁ"}" to { toggleCursor() }
         items += "Region: ${prefs.startUrl.removePrefix("https://").trimEnd('/')}" to { chooseRegion() }
         items += "Skala interfejsu: ${Prefs.SCALE_LABELS.getOrElse(prefs.uiScaleMode) { Prefs.SCALE_LABELS[0] }}" to { chooseUiScale() }
+        items += "Kodek wideo WebRTC: ${Prefs.CODEC_LABELS.getOrElse(prefs.codecMode) { Prefs.CODEC_LABELS[0] }}" to { chooseCodec() }
         items += "Tryb przeglądarki: ${UserAgents.label(prefs.uaMode)}" to { chooseUaMode() }
         items += "Krótkie Wstecz: ${if (prefs.backNavigates) "cofa stronę" else "otwiera to menu"}" to {
             prefs.backNavigates = !prefs.backNavigates
@@ -502,6 +507,20 @@ class MainActivity : Activity() {
                 d.dismiss()
                 if (which != prefs.uiScaleMode) {
                     prefs.uiScaleMode = which
+                    recreateWebView(currentUrl ?: prefs.startUrl)
+                }
+            }
+            .setOnDismissListener { onDialogClosed() }
+            .show()
+    }
+
+    private fun chooseCodec() {
+        dialog = AlertDialog.Builder(this, DIALOG_THEME)
+            .setTitle("Kodek wideo WebRTC")
+            .setSingleChoiceItems(Prefs.CODEC_LABELS, prefs.codecMode) { d, which ->
+                d.dismiss()
+                if (which != prefs.codecMode) {
+                    prefs.codecMode = which
                     recreateWebView(currentUrl ?: prefs.startUrl)
                 }
             }

@@ -18,6 +18,11 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("uiScaleMode", SCALE_1080P)
         set(v) = sp.edit().putInt("uiScaleMode", v).apply()
 
+    /** Preferowany kodek wideo WebRTC (0=Auto, 1=VP8, 2=VP9, 3=H265, 4=AV1, 5=H264). */
+    var codecMode: Int
+        get() = sp.getInt("codecMode", CODEC_AUTO)
+        set(v) = sp.edit().putInt("codecMode", v).apply()
+
     var cursorMode: Boolean
         get() = sp.getBoolean("cursorMode", false)
         set(v) = sp.edit().putBoolean("cursorMode", v).apply()
@@ -42,6 +47,24 @@ class Prefs(ctx: Context) {
             "720p – większy interfejs",
             "Domyślna systemu",
         )
+
+        const val CODEC_AUTO = 0
+        const val CODEC_VP8 = 1
+        const val CODEC_VP9 = 2
+        const val CODEC_H265 = 3
+        const val CODEC_AV1 = 4
+        const val CODEC_H264 = 5
+
+        val CODEC_LABELS = arrayOf(
+            "Auto (domyślny Luny)",
+            "VP8 (osobny dekoder TV)",
+            "VP9",
+            "HEVC / H.265",
+            "AV1",
+            "H.264 / AVC",
+        )
+
+        val CODEC_NAMES = arrayOf("", "VP8", "VP9", "H265", "AV1", "H264")
 
         val REGIONS = listOf(
             "Polska – luna.amazon.pl" to "https://luna.amazon.pl/",
